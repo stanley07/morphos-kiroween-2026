@@ -1,0 +1,14 @@
+{
+  "name": "morphos-kiroween-2026",
+  "private": true,
+  "scripts": {
+    "dev:retail": "pnpm --filter morph-retail dev",
+    "dev:command": "pnpm --filter morph-command dev",
+    "build": "pnpm --filter @morphos/core build && pnpm --filter morph-retail build && pnpm --filter morph-command build",
+    "test": "pnpm --filter tests test",
+    "typecheck": "pnpm -r typecheck",
+    "dev": "pnpm --parallel --filter morph-retail --filter morph-command dev",
+    "lint": "pnpm typecheck"
+  },
+  "packageManager": "pnpm@9.15.9"
+}

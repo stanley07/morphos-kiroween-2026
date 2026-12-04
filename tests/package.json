@@ -1,0 +1,21 @@
+{
+  "name": "tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@morphos/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@fast-check/vitest": "^0.1.1",
+    "@types/react": "^18.3.3",
+    "fast-check": "^3.21.0",
+    "typescript": "^5.5.3",
+    "vitest": "^2.0.5"
+  }
+}

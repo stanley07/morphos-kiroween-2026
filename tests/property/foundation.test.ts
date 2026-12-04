@@ -1,0 +1,37 @@
+import {describe,it,expect,vi} from 'vitest';
+import fc from 'fast-check';
+import * as c from '@morphos/core';
+const ctx={principal:'synthetic',grants:new Set(c.ADMIN_GRANTS)};
+function intent(workspace:'retail'|'command'='retail'):c.Intent {return c.IntentSchema.parse(c.DeterministicFallback.resolve(workspace));}
+function registry(orders:number[]=[3,1,2,0]) {const r=c.createModuleRegistry();['stock','sales','balances','alerts'].forEach((id,i)=>r.register({id,displayName:id,version:'1.0.0',capabilities:['read:data'],requiredPermissions:[id+':read'],region:'main',order:orders[i]??0},()=>null));return r;}
+const grants={principal:'synthetic',grants:new Set(['stock:read','sales:read','balances:read','alerts:read'])};
+const arbitraryIntent=fc.record({id:fc.uuid(),raw:fc.string({minLength:1}),workspace:fc.constantFrom('retail' as const,'command' as const),source:fc.constantFrom('direct' as const,'fallback' as const,'adapter' as const),resolvedAt:fc.constant('2026-11-23T00:00:00.000Z')});
+const property=(name:string,fn:()=>void)=>it(name,fn);
+describe('MORPH-03A Tasks 1-10 acceptance',()=>{
+// Feature: morphos-foundation, Property 1: Intent round-trip serialization
+property('P1 intent round-trip',()=>fc.assert(fc.property(arbitraryIntent,x=>{expect(c.IntentSchema.parse(JSON.parse(JSON.stringify(x)))).toEqual(x);}),{numRuns:100}));
+// Feature: morphos-foundation, Property 2: IntentSchema rejects missing required fields
+property('P2 missing fields',()=>fc.assert(fc.property(arbitraryIntent,x=>{for(const key of ['id','raw','workspace','source','resolvedAt']){const copy:Record<string,unknown>={...x};delete copy[key];const parsed=c.IntentSchema.safeParse(copy);expect(parsed.success).toBe(false);if(!parsed.success)expect(parsed.error.issues.some(i=>i.path[0]===key)).toBe(true);}}),{numRuns:100}));
+// Feature: morphos-foundation, Property 3: Deterministic Fallback determinism
+property('P3 fallback aliases',()=>fc.assert(fc.property(fc.constantFrom('retail','store','shop','command','incident','emergency'),s=>{expect(c.DeterministicFallback.resolve(' '+s.toUpperCase()+' ')).toEqual(c.DeterministicFallback.resolve(s));}),{numRuns:100}));
+// Feature: morphos-foundation, Property 4: Layout round-trip serialization
+property('P4 layout round-trip',()=>fc.assert(fc.property(fc.array(fc.nat(99),{minLength:4,maxLength:4}),orders=>{const x=c.compose(intent(),registry(orders),c.PermissionChecker,grants).layout;expect(c.LayoutModelSchema.parse(JSON.parse(JSON.stringify(x)))).toEqual(x);}),{numRuns:100}));
+// Feature: morphos-foundation, Property 5: Layout region order preservation
+property('P5 order',()=>fc.assert(fc.property(fc.array(fc.nat(99),{minLength:4,maxLength:4}),orders=>{const x=c.compose(intent(),registry(orders),c.PermissionChecker,grants).layout.regions.map(r=>r.order);expect(x).toEqual([...orders].sort((a,b)=>a-b));}),{numRuns:100}));
+// Feature: morphos-foundation, Property 6: Composer determinism
+property('P6 composition deterministic',()=>fc.assert(fc.property(arbitraryIntent,x=>{const i={...x,workspace:'retail' as const};const r=registry();expect(c.compose(i,r,c.PermissionChecker,grants)).toEqual(c.compose(i,r,c.PermissionChecker,grants));}),{numRuns:100}));
+// Feature: morphos-foundation, Property 7: Permission model ? no silent elevation
+property('P7 no elevation',()=>fc.assert(fc.property(fc.subarray([...grants.grants],{minLength:1}),ps=>{const result=c.compose(intent(),registry(),c.PermissionChecker,{principal:'synthetic',grants:new Set(ps)});expect(result.layout.regions.every(r=>ps.includes(r.moduleId+':read'))).toBe(true);}),{numRuns:100}));
+// Feature: morphos-foundation, Property 8: Permission check idempotence
+property('P8 permission stable',()=>fc.assert(fc.property(fc.array(fc.string()),ps=>{expect(c.PermissionChecker.canAll(ctx,ps)).toBe(c.PermissionChecker.canAll(ctx,ps));}),{numRuns:100}));
+// Feature: morphos-foundation, Property 9: Event bus isolation invariant
+property('P9 bus isolation and teardown',()=>fc.assert(fc.property(fc.array(fc.integer()),values=>{const a=c.createEventBus<{event:number}>(),b=c.createEventBus<{event:number}>();const received:number[]=[];const spy=vi.fn();a.subscribe('event',n=>received.push(n));b.subscribe('event',spy);values.forEach(n=>a.emit('event',n));expect(received).toEqual(values);expect(spy).not.toHaveBeenCalled();a.destroy();a.emit('event',1);expect(received).toEqual(values);}),{numRuns:100}));
+// Feature: morphos-foundation, Property 10: Closed-world registry enforcement
+property('P10 unknown modules excluded',()=>fc.assert(fc.property(fc.string(),unknown=>{const i={...intent(),params:{modules:[unknown],code:'throw Error()'}};const r=c.createModuleRegistry();r.register({id:'stock',displayName:'Stock',version:'1.0.0',capabilities:[],requiredPermissions:[],region:'main',order:0},()=>null);const warning=vi.fn();const result=c.compose(i,r,c.PermissionChecker,ctx,warning);expect(result.layout.regions.map(m=>m.moduleId)).toEqual(['stock']);expect(warning).toHaveBeenCalledTimes(3);}),{numRuns:100}));
+// Feature: morphos-foundation, Property 11: ModuleContract registry integrity
+property('P11 registry integrity',()=>fc.assert(fc.property(fc.array(fc.nat(99),{minLength:4,maxLength:4}),orders=>{const r=registry(orders);r.list().forEach(m=>expect(c.ModuleContractSchema.safeParse(m).success).toBe(true));const m=r.resolve('stock')!;m.contract.requiredPermissions.length=0;expect(r.resolve('stock')!.contract.requiredPermissions).toEqual(['stock:read']);}),{numRuns:100}));
+it('rejects invalid and late registry entries and all-denied layouts',()=>{const r=registry();expect(()=>r.register({...r.resolve('stock')!.contract,version:'bad'},()=>null)).toThrow(c.RegistrationError);expect(()=>c.compose(intent(),r,c.PermissionChecker,{principal:'viewer',grants:new Set()})).toThrow(c.CoreError);expect(()=>r.register({...r.resolve('stock')!.contract,id:'other'},()=>null)).toThrow(c.RegistrationError);});
+it('gates actions again after grant revocation',()=>{const auth={principal:'operator',grants:new Set(['sales:write'])};const action=vi.fn(()=>42);expect(c.executeAuthorizedAction(auth,['sales:write'],action)).toEqual({ok:true,value:42});auth.grants.clear();expect(c.executeAuthorizedAction(auth,['sales:write'],action).ok).toBe(false);expect(action).toHaveBeenCalledTimes(1);});
+it('workspace stores remain independent and reject mismatched commits',()=>{const data=():c.SimulatedDataStore<{count:number},number>=>{let count=0;return {initialize(){count=0;},getState:()=>({count}),dispatch(n){count+=n;return {ok:true,value:{count}};},subscribe:()=>()=>{},reset(){count=0;}};};const a=c.createWorkspaceStore('retail',data()),b=c.createWorkspaceStore('command',data());a.getState().dataStore.dispatch(3);expect(b.getState().dataStore.getState().count).toBe(0);a.getState().beginTransformation(intent());const layout=c.compose(intent(),registry(),c.PermissionChecker,grants).layout;a.getState().commitTransformation(layout);a.getState().beginTransformation(intent('command'));a.getState().beginTransformation(intent());a.getState().commitTransformation(layout);expect(a.getState().status).toBe('error');expect(a.getState().layout).toEqual(layout);expect(b.getState().layout).toBeNull();});
+it('rejects unknown intent and extra schema fields',()=>{expect(c.DeterministicFallback.resolve('run arbitrary code')).toHaveProperty('code','UNRESOLVABLE_INTENT');expect(c.IntentSchema.safeParse({...intent(),execute:'code'}).success).toBe(false);});
+});
